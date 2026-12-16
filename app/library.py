@@ -152,9 +152,41 @@ def extract_name(filename):
     stem = NOISE_TAIL_RE.sub("", stem.strip())
     stem = BAD_CHARS_RE.sub(" ", stem).replace("_", " ")
     stem = re.sub(r"\s+", " ", stem).strip(" _-.,")
+    stem = strip_sequence(stem)
     if not stem or JUNK_RE.match(stem):
         return ""
     return stem[:80].strip()
+
+
+# A number someone put on a series of photos: "01Allyn Barn&Noble", "Erins Axtel House 03", "Party - 002".
+# Only zero-padded numbers are taken off on their own; "Route 66" or "Apollo 13" stay as they are.
+SEQ_LEAD_RE = re.compile(r"^0\d{1,3}(?:[\s_\-.]+|(?=[A-Za-z]))(?=\S)")
+SEQ_TAIL_RE = re.compile(r"(?<=\S)[\s_\-.#]+0\d{1,3}$")
+SEQ_ANY_TAIL_RE = re.compile(r"(?<=\S)[\s_\-.#]+(\d{1,3})$")
+
+
+def strip_sequence(name):
+    out = SEQ_TAIL_RE.sub("", SEQ_LEAD_RE.sub("", name or "")).strip(" _-.,")
+    return out or (name or "")
+
+
+def merge_series(names):
+    """Names from one folder: when several end in different numbers ("House 9", "House 10", "House 11"),
+    they are one numbered series, so they all get the name without the number."""
+    groups = defaultdict(set)
+    for n in names:
+        m = SEQ_ANY_TAIL_RE.search(n or "")
+        if m:
+            groups[n[:m.start()].strip(" _-.,").lower()].add(int(m.group(1)))
+    plain = {(n or "").lower() for n in names}
+    out = {}
+    for n in names:
+        m = SEQ_ANY_TAIL_RE.search(n or "")
+        if m:
+            base = n[:m.start()].strip(" _-.,")
+            if base and (len(groups[base.lower()]) >= 2 or base.lower() in plain):
+                out[n] = base
+    return out
 
 
 def split_tags(value):
@@ -2080,6 +2112,9 @@ class Library:
                     it["city"] = self.geo.city(it["lat"], it["lon"])
                     it["place"] = self.geo.label(it["lat"], it["lon"])
         # a tag unique to this check, so previews from an earlier import are never shown by mistake
+        series = merge_series([it["name_part"] for it in items])   # "House 9", "House 10" … are one event
+        for it in items:
+            it["name_part"] = series.get(it["name_part"], it["name_part"])
         self.pending_import = {"source": source, "items": items, "token": "%x" % int(time.time() * 1000)}
         counts = Counter(i["status"] for i in items)
         return {"import_check": True, "total": len(items), "new": counts["new"], "exact": counts["exact"],

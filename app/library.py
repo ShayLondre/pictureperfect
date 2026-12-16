@@ -196,7 +196,7 @@ def split_tags(value):
 
 
 def short_place(place):
-    if not place:
+    if not place or place == "Dropped pin":
         return ""
     first = place.split(",")[0].strip()
     if first.lower().startswith("near "):
@@ -3328,7 +3328,7 @@ class Library:
         place = None
         if self.geo.load():
             place = self.geo.label_with(name, lat, lon) if name else self.geo.label(lat, lon)
-        place = place or label or name
+        place = place or (label if label and label != "Dropped pin" else None) or name
         ids = [int(i) for i in ids]
         old = {r["id"]: r for r in self.q("SELECT id, title, city, place FROM files WHERE id IN (%s)"
                                           % ",".join("?" * len(ids)), ids)} if ids else {}

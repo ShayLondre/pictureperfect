@@ -321,6 +321,21 @@ def groups():
     return jsonify(lib().groups())
 
 
+@app.route("/api/pin-place", methods=["POST"])
+def pin_place():
+    """What a dropped pin is called: the nearest town (from the offline place names), never 'Dropped pin'."""
+    b = request.json or {}
+    try:
+        lat, lon = float(b["lat"]), float(b["lon"])
+    except (KeyError, TypeError, ValueError):
+        abort(400, "No coordinates.")
+    city = GEO.city(lat, lon) if GEO.grid is not None else None
+    label = GEO.label(lat, lon) if GEO.grid is not None else None
+    if not city or city == "At sea":
+        return jsonify({"name": None, "label": label if label and label != "At sea" else None})
+    return jsonify({"name": city.replace("Near ", ""), "label": label})
+
+
 @app.route("/api/albums/suggestions")
 def album_suggestions():
     return jsonify(lib().album_suggestions())

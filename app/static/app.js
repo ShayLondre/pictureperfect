@@ -671,7 +671,8 @@ function imNamePart(it) {
   if (city && city !== "At sea") return city.replace(/^Near /, "");
   return city || "";
 }
-const placeName = (c) => c.name || (c.label || "").split(",")[0].trim() || "Dropped pin";
+// a place's short name for file names; a pin with no town near it gives no name (never "Dropped pin")
+const placeName = (c) => c.name || ((c.label || "") === "Dropped pin" ? "" : (c.label || "").split(",")[0].replace(/^Near /, "").trim());
 function imPlace(it) {   // what location this photo will end up with, and where it came from
   if (IM.places[it.i]) return { label: IM.places[it.i].label || placeName(IM.places[it.i]), city: placeName(IM.places[it.i]), how: "mine" };
   if (it.place) return { label: it.place, city: it.city, how: "gps" };
@@ -2456,7 +2457,15 @@ async function ensureMap() {
     window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 18, attribution: "© OpenStreetMap",
     }).addTo(P.map);
-    P.map.on("click", (e) => choose({ name: null, label: "Dropped pin", lat: e.latlng.lat, lon: e.latlng.lng }, false));
+    P.map.on("click", async (e) => {
+      const at = { lat: e.latlng.lat, lon: e.latlng.lng };
+      choose({ name: null, label: "Dropped pin", ...at }, false);
+      try {   // name the pin after the nearest town
+        const r = await api("/api/pin-place", at);
+        if (P.chosen && P.chosen.lat === at.lat && P.chosen.lon === at.lon && (r.name || r.label))
+          choose({ name: r.name, label: r.label || r.name, ...at }, false);
+      } catch (err) { /* keep it unnamed */ }
+    });
   }
   setTimeout(() => P.map.invalidateSize(), 50);
 }

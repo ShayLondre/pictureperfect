@@ -321,6 +321,22 @@ def groups():
     return jsonify(lib().groups())
 
 
+@app.route("/api/albums/suggestions")
+def album_suggestions():
+    return jsonify(lib().album_suggestions())
+
+
+@app.route("/api/albums/combine", methods=["POST"])
+def albums_combine():
+    b = request.json or {}
+    keys, name = b.get("keys") or [], (b.get("name") or "").strip()
+    if not keys or not name:
+        abort(400, "Choose the albums and give the combined album a name.")
+    l = lib()
+    l.start_job("Combining albums", l.combine_albums, keys, name)
+    return jsonify({"ok": True})
+
+
 @app.route("/api/add-to-group", methods=["POST"])
 def add_to_group():
     b = request.json or {}
@@ -445,13 +461,10 @@ def pick_commit():
 def group_ids():
     key = (request.json or {}).get("key")
     l = lib()
-    gm = l.groups()
-    g = next((x for x in gm if x["key"] == key), None)
+    g = next((x for x in l.groups(with_ids=True) if x["key"] == key), None)
     if not g:
         abort(404, "That group isn't there any more.")
-    name = g["name"].lower()
-    rows = l.q("SELECT * FROM files WHERE status='active' AND taken BETWEEN ? AND ? ORDER BY taken", (g["start"], g["end"]))
-    return jsonify([r["id"] for r in rows if (l.name_part(r) or "").lower() == name])
+    return jsonify(g["ids"])
 
 
 @app.route("/api/review/done", methods=["POST"])

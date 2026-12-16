@@ -36,7 +36,14 @@ update themselves from the newest release. Always test before publishing and bum
 - GitHub test workflows: `test-map-download.yml`, `test-online-map.yml` (screenshots with internet), `test-updater.yml` (update on a real Mac).
   Their results are uploaded to the "map-test" pre-release.
 
-## Latest version when these notes were written: 1.7.8
+## Latest version when these notes were written: 1.7.9
+1.7.9: an album (folder) is independent of file names. `group_pin` = 'YYYY.MM|Album' puts a photo in that album whatever
+its own name (`album_bucket`); `common_album_name` picks the shared first words. Import pins a trip's photos (runs ≤2 days apart)
+to one album when their names differ (`_one_album_per_trip`; same rule in the Import preview, `imTripAlbums`). Combine albums:
+`album_suggestions` / `combine_albums` (`/api/albums/suggestions`, `/api/albums/combine`), window in Tidy Up and Prune.
+`strip_sequence` / `merge_series` drop series numbers (01Allyn, House 01). The Mac app's folder chooser is pywebview's own
+dialog (`server.PICK_FOLDER`, set in desktop.py). NOTE: the owner's app had not auto-updated past 1.7.7 — the updater only exists
+from 1.7.7 on, so an older install must be replaced by hand once.
 1.7.8: Import is a working queue — `pending_import` stays open after a commit; items get `done` (batch number) and
 `done_folder`, `pending_import["batches"]` records each batch (file ids for Undo, `/api/import/undo` → `undo_import_batch`
 trashes that batch's copies). Front end: Remaining/Organized/All/Duplicates filter, trip headings (same country, ≤2 days apart),

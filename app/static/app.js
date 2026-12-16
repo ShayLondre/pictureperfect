@@ -139,7 +139,12 @@ async function poll() {
         if (res.geotagged !== undefined) { PL.sel.clear(); }
         if (S.tab === "locations") loadPlaces();
       }
-      else if (res.tidied !== undefined && !job.error) { tuReset(); if (S.tab === "organize") loadTidy(); loadAlbums(); }
+      else if (res.combined !== undefined && !job.error) {
+        toast(`Combined ${plural(res.combined, "album")} into 📁 ${res.folder} — ${plural(res.combined_count, "item")}, each with its own name.`, 6000);
+        loadAlbums();
+        if (S.tab === "pick") loadPickGroups(); else if (S.tab === "organize") loadTidy();
+      }
+            else if (res.tidied !== undefined && !job.error) { tuReset(); if (S.tab === "organize") loadTidy(); loadAlbums(); }
       else if (res.inbox_new && !job.error) showTab("inbox");   // new photos found on the drive
       else if (S.tab === "inbox" && R.mode !== "inbox") showTab("inbox", true);
       else showTab(S.tab, true);
@@ -704,6 +709,46 @@ function imGroupStart() {   // a trip or event stays in the month it began
   });
   return starts;
 }
+/* photos organized together from one trip go into one folder, even when they came with different names:
+   each keeps its own name, the folder is the trip (same rule as the engine's _one_album_per_trip) */
+const SEQ_RE = [/^0\d{1,3}(?:[\s_\-.]+|(?=[A-Za-z]))(?=\S)/, /(?<=\S)[\s_\-.#]+0\d{1,3}$/];
+const stripSeq = (n) => (n || "").replace(SEQ_RE[0], "").replace(SEQ_RE[1], "").trim() || (n || "");
+function commonAlbumName(names) {
+  names = names.filter(Boolean);
+  if (!names.length) return "";
+  const first = {};
+  names.forEach(n => { const w = n.split(/\s+/)[0].toLowerCase(); first[w] = (first[w] || 0) + 1; });
+  const [top, count] = Object.entries(first).sort((a, b) => b[1] - a[1])[0];
+  const subset = names.filter(n => n.split(/\s+/)[0].toLowerCase() === top);
+  if (new Set(subset.map(n => n.toLowerCase())).size >= 2 || count > names.length / 2) {
+    const words = subset.map(n => n.split(/\s+/)), shared = [];
+    for (let k = 0; k < Math.min(...words.map(w => w.length)); k++) {
+      if (new Set(words.map(w => w[k].toLowerCase())).size === 1) shared.push(words[0][k]); else break;
+    }
+    if (shared.join(" ").length >= 3) return shared.join(" ");
+  }
+  const c = {}; names.forEach(n => (c[n] = (c[n] || 0) + 1));
+  return Object.keys(c).sort((a, b) => c[b] - c[a])[0];
+}
+function imTripAlbums() {
+  const out = {};
+  if (!$("#op-rename").checked) return out;
+  const ticked = IM.items.filter(i => IM.sel.has(i.i) && !i.done && imTaken(i) && !IM.albumOf[i.i]).sort((a, b) => imTaken(a) < imTaken(b) ? -1 : 1);
+  const runs = []; let cur = [];
+  ticked.forEach(i => {
+    if (cur.length && isoToMs(imTaken(i)) - isoToMs(imTaken(cur[cur.length - 1])) > 2 * 86400000) { runs.push(cur); cur = []; }
+    cur.push(i);
+  });
+  if (cur.length) runs.push(cur);
+  runs.forEach(run => {
+    const names = run.map(i => imNamePart(i)).filter(Boolean);
+    if (new Set(names.map(x => x.toLowerCase())).size < 2) return;
+    const album = commonAlbumName(names.map(stripSeq));
+    const month = imTaken(run[0]).slice(0, 7).replace("-", ".");
+    run.forEach(i => (out[i.i] = { month, folder: `${month} ${album}` }));
+  });
+  return out;
+}
 function imFolder(it, starts) {
   const t = imTaken(it);
   if (!t) return null;
@@ -714,6 +759,8 @@ function imFolder(it, starts) {
   if (mode === "year_month") return [t.slice(0, 4), t.slice(0, 7)];
   const al = imAlbum(it);
   if (al) return [al.month, al.folder];   // an album's folder, whatever the photo's own date
+  const trip = (IM.trips || {})[it.i];
+  if (trip) return [trip.month, trip.folder];
   const st = (starts[name.toLowerCase()] || t).slice(0, 7).replace("-", ".");
   return name ? [st, `${st} ${name}`.replace(/[. ]+$/, "")] : [t.slice(0, 7).replace("-", ".")];
 }
@@ -745,6 +792,7 @@ function computeNumbers() {
   IM.num = {};
   if (!$("#op-rename").checked) return;
   const starts = imGroupStart();
+  IM.trips = imTripAlbums();
   const groups = {};
   IM.items.filter(i => IM.sel.has(i.i)).forEach(it => {
     const nn = imNewName(it); if (!nn) return;
@@ -889,6 +937,7 @@ function renderTable(list) {
 
 function renderGrid(list) {
   const starts = imGroupStart();
+  IM.trips = imTripAlbums();
   $("#im-grid").innerHTML = imWithGroups(list.slice(0, IM.shown), it => {
     const done = !!it.done;
     const on = !done && IM.sel.has(it.i);
@@ -909,6 +958,7 @@ function renderGrid(list) {
 
 function renderDest() {
   const starts = imGroupStart();
+  IM.trips = imTripAlbums();
   const counts = {};
   IM.items.filter(i => IM.sel.has(i.i)).forEach(i => {
     const f = imFolder(i, starts); if (!f) return;
@@ -3084,6 +3134,84 @@ $("#gp-save").onclick = async () => {
     if (G.done) G.done(r);
   } catch (e) { fail(e); }
 };
+
+/* ------------------------------------------------------------------ combine albums
+   Albums from one trip ("Sacramento", "Sacramento Shay Brett", "Allyn Barn&Noble") become one album and
+   one folder; each photo keeps its own name. Suggestions come first; any albums can be ticked by hand. */
+const CB = { sugg: [], groups: [], sel: new Set(), q: "", named: false };
+async function openCombiner() {
+  CB.sel = new Set(); CB.q = ""; CB.named = false;
+  $("#cb-body").innerHTML = `<p class="muted small">Looking through your albums…</p>`;
+  $("#cb-foot").hidden = true;
+  $("#combiner").hidden = false;
+  try { [CB.sugg, CB.groups] = await Promise.all([api("/api/albums/suggestions"), api("/api/groups")]); }
+  catch (e) { $("#combiner").hidden = true; return fail(e); }
+  // start with the first suggestion ticked, so one click does the obvious thing
+  if (CB.sugg.length) cbPick(CB.sugg[0]);
+  renderCombiner();
+}
+function cbPick(sug) {
+  CB.sel = new Set(sug.albums.map(g => g.key));
+  $("#cb-name").value = sug.name; CB.named = false;
+}
+function cbRow(g) {
+  return `<div class="cb-row" data-key="${esc(g.key)}">
+    <input type="checkbox" ${CB.sel.has(g.key) ? "checked" : ""} aria-label="${esc(g.name)}">
+    <span class="th">${g.thumbs.map(id => `<img loading="lazy" src="/thumb/${id}" alt="">`).join("")}</span>
+    <span><b>${esc(g.folder)}</b><span class="m">${fmtRange(g.start, g.end)} · ${plural(g.count, "item")}${g.place ? " · " + esc(g.place) : ""}</span></span>
+  </div>`;
+}
+function renderCombiner() {
+  const inSugg = new Set(CB.sugg.flatMap(c => c.albums.map(g => g.key)));
+  const q = CB.q.toLowerCase();
+  const rest = CB.groups.filter(g => !inSugg.has(g.key) && (!q || g.name.toLowerCase().includes(q) || g.folder.toLowerCase().includes(q) || (g.place || "").toLowerCase().includes(q)));
+  $("#cb-body").innerHTML =
+    (CB.sugg.length ? `<div class="cb-h">Look like one trip</div>` + CB.sugg.map((c, k) => {
+      const on = c.albums.some(g => CB.sel.has(g.key));
+      return `<div class="cb-sug ${on ? "on" : ""}">
+        <div class="cb-sug-head"><b>📁 ${esc(c.month)} ${esc(c.name)}</b><span class="muted small">${plural(c.albums.length, "album")} · ${plural(c.count, "item")}</span>
+          <span class="spacer"></span>${on ? "" : `<button class="link" data-sug="${k}">Choose these</button>`}</div>
+        ${c.albums.map(cbRow).join("")}</div>`;
+    }).join("") : `<p class="muted small">No albums look like they belong together. Tick any albums below to combine them yourself.</p>`) +
+    `<div class="cb-h">Or choose albums yourself</div>
+     <input id="cb-q" placeholder="Search your albums — e.g. 2008.10 or Sacramento" autocomplete="off" value="${esc(CB.q)}">
+     <div class="cb-rest">${rest.slice(0, 150).map(cbRow).join("") || `<p class="muted small">No albums match.</p>`}</div>`;
+  const qi = $("#cb-q");
+  qi.oninput = () => { CB.q = qi.value; const pos = qi.selectionStart; renderCombiner(); const n = $("#cb-q"); n.focus(); n.setSelectionRange(pos, pos); };
+  cbFoot();
+}
+function cbFoot() {
+  const chosen = CB.groups.filter(g => CB.sel.has(g.key));
+  $("#cb-foot").hidden = !chosen.length;
+  if (!chosen.length) return;
+  if (!CB.named && !$("#cb-name").value.trim()) $("#cb-name").value = chosen.slice().sort((a, b) => b.count - a.count)[0].name;
+  const month = chosen.map(g => g.month).sort()[0];
+  const name = $("#cb-name").value.trim();
+  const items = chosen.reduce((a, g) => a + g.count, 0);
+  $("#cb-into").textContent = chosen.length < 2 ? "Tick at least two albums." : `${plural(items, "item")} → 📁 ${month} ${name}`;
+  $("#cb-go").disabled = chosen.length < 2 || !name;
+  $("#cb-go").textContent = chosen.length >= 2 ? `Combine ${plural(chosen.length, "Album")}` : "Combine";
+}
+$("#cb-body").addEventListener("click", (e) => {
+  const sb = e.target.closest("[data-sug]");
+  if (sb) { cbPick(CB.sugg[+sb.dataset.sug]); return renderCombiner(); }
+  const row = e.target.closest(".cb-row"); if (!row) return;
+  const k = row.dataset.key;
+  CB.sel.has(k) ? CB.sel.delete(k) : CB.sel.add(k);
+  if (!CB.named) $("#cb-name").value = "";
+  renderCombiner();
+});
+$("#cb-name").addEventListener("input", () => { CB.named = true; cbFoot(); });
+$("#cb-close").onclick = () => ($("#combiner").hidden = true);
+$("#cb-go").onclick = () => {
+  const keys = [...CB.sel], name = $("#cb-name").value.trim();
+  if (keys.length < 2 || !name) return;
+  api("/api/albums/combine", { keys, name }).then(() => {
+    $("#combiner").hidden = true; S.lastJobFinished = false; refreshState();
+  }).catch(fail);
+};
+$("#tu-combine").onclick = openCombiner;
+$("#pk2-combine").onclick = openCombiner;
 
 /* ------------------------------------------------------------------ find matches */
 const MT = { me: null, done: null, res: null };

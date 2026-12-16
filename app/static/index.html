@@ -260,6 +260,7 @@
     <div class="head">
       <div>
         <button class="link back" id="pk2-back" hidden>‹ All folders</button>
+        <button class="link" id="pk2-combine" style="float:right">Combine albums…</button>
         <h2 id="pk2-title">Prune</h2>
         <p class="muted" id="pk2-sub"></p>
       </div>
@@ -473,6 +474,7 @@
           <div>
             <h1 class="serif" id="tu-title">Tidy Up</h1>
             <p class="sub small" id="tu-sub">Select photos on the right, then rename them, fix dates and places, and file them.</p>
+            <button class="link" id="tu-combine">Combine albums…</button>
           </div>
         </div>
         <div class="tu-actions">
@@ -694,6 +696,24 @@
     <div class="sheet-foot">
       <span class="muted small">They get the group's name, and its place if they don't have one.</span>
       <button class="primary" id="gp-save" disabled>Add to group</button>
+    </div>
+  </div>
+</div>
+<!-- Combine albums: one trip, one folder; the photos keep their own names -->
+<div id="combiner" class="modal" hidden>
+  <div class="sheet cb-sheet">
+    <div class="sheet-head">
+      <div>
+        <h3>Combine albums</h3>
+        <p class="muted small" style="margin:2px 0 0">One trip, one folder. Every photo keeps its own name — only the folder changes.</p>
+      </div>
+      <button class="x small" id="cb-close" aria-label="Close">×</button>
+    </div>
+    <div class="cb-body" id="cb-body"></div>
+    <div class="sheet-foot cb-foot" id="cb-foot" hidden>
+      <label class="cb-name">Album name <input id="cb-name" autocomplete="off"></label>
+      <span class="muted small" id="cb-into"></span>
+      <button class="primary" id="cb-go" disabled>Combine</button>
     </div>
   </div>
 </div>

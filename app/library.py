@@ -1274,6 +1274,42 @@ def group_runs(items, pin_of=None):
     return [(run[0][0]["taken"][:7].replace("-", "."), run) for run in runs] + extra
 
 
+def album_bucket(row, own):
+    """(key, display name) of the album a photo is in: the album it was put in on purpose
+    (group_pin 'YYYY.MM|Album'), whatever its own name — otherwise the photo's own name.
+    A trip's folder is its album; the photos in it keep their own names."""
+    pin = row["group_pin"] if "group_pin" in row.keys() else None
+    if pin and "|" in pin:
+        nm = pin.split("|", 1)[1].strip()
+        if nm:
+            # older pins were saved in lower case: show the photo's own spelling when it matches
+            return nm.lower(), (own if own and own.lower() == nm.lower() else nm)
+    return (own.lower(), own) if own else (None, None)
+
+
+def common_album_name(names):
+    """The album for photos that came with these names: the first words most of them share
+    ('Sacramento' for Sacramento, Sacramento Myshelle, Sacramento Shay Brett and Allyn Barn&Noble);
+    otherwise the name most of them have."""
+    names = [n for n in names if n]
+    if not names:
+        return ""
+    firsts = Counter(n.split()[0].lower() for n in names)
+    top, count = firsts.most_common(1)[0]
+    subset = [n for n in names if n.split()[0].lower() == top]
+    if len({n.lower() for n in subset}) >= 2 or count > len(names) / 2:
+        words = [n.split() for n in subset]
+        shared = []
+        for col in zip(*words):
+            if len({w.lower() for w in col}) == 1:
+                shared.append(col[0])
+            else:
+                break
+        if shared and len(" ".join(shared)) >= 3:
+            return " ".join(shared)
+    return Counter(names).most_common(1)[0][0]
+
+
 def pin_month(name):
     """Returns pin_of(row): the month a photo was pinned to, if it still carries that album's name."""
     def pin_of(row):
@@ -1281,7 +1317,7 @@ def pin_month(name):
         if not pin or "|" not in pin:
             return None
         month, key = pin.split("|", 1)
-        return month if key == name else None
+        return month if key.lower() == name else None
     return pin_of
 
 
@@ -2766,6 +2802,8 @@ class Library:
             row = self.q("SELECT id FROM files WHERE path=?", (rel,))
             if row:
                 item_fid[i] = row[0]["id"]
+        if ids and rename:
+            self._one_album_per_trip(ids)
         filed = {}
         if ids and rename:
             filed = self.apply(job, ids)
@@ -3655,15 +3693,17 @@ class Library:
         final = {c["id"]: c["new"] for c in self.plan()}
         return {"items": [self._review_public(r, s, (), final) for r in fresh]}
 
-    def groups(self):
-        """Existing groups: photos sharing a name, split where there's a gap of more than two weeks."""
+    def groups(self, with_ids=False):
+        """Existing albums: photos put in the same album, or sharing a name, split where there's a gap of
+        more than two weeks."""
         rows = self.q("""SELECT id, path, title, taken, place, lat, lon, kind, group_pin FROM files
                          WHERE status='active' AND batch IS NULL AND pair_of IS NULL ORDER BY taken""")
         by = defaultdict(list)
         for r in rows:
-            nm = r["title"] if r["title"] is not None else extract_name(os.path.basename(r["path"]))
-            if nm:
-                by[nm.lower()].append((r, nm))
+            own = r["title"] if r["title"] is not None else extract_name(os.path.basename(r["path"]))
+            key, nm = album_bucket(r, own)
+            if key:
+                by[key].append((r, nm))
         out = []
         for key, items in by.items():
             for month, run in group_runs(items, pin_month(key)):
@@ -3681,6 +3721,8 @@ class Library:
                     "lat": anchor["lat"] if anchor else None, "lon": anchor["lon"] if anchor else None,
                     "thumbs": [r["id"] for r in rs[::step][:4]],
                 })
+                if with_ids:
+                    out[-1]["ids"] = [r["id"] for r in rs]
         out.sort(key=lambda g: g["end"], reverse=True)
         return out
 
@@ -3692,7 +3734,7 @@ class Library:
         self.edit(ids, title=g["name"])
         # they belong in this album's folder, even when their own dates are weeks away from it
         self.x("UPDATE files SET group_pin=? WHERE id=?",
-               [("%s|%s" % (g["month"], g["name"].lower()), i) for i in ids], many=True)
+               [("%s|%s" % (g["month"], g["name"]), i) for i in ids], many=True)
         if g["lat"] is not None:
             missing = [r["id"] for r in self.q("SELECT id, lat FROM files WHERE id IN (%s)" % ",".join("?" * len(ids)), ids)
                        if r["lat"] is None]
@@ -3715,6 +3757,112 @@ class Library:
         s = self.settings()
         fresh = self.q("SELECT * FROM files WHERE id IN (%s) ORDER BY taken, path" % ",".join("?" * len(ids)), ids)
         return {"items": [self._review_public(r, s) for r in fresh], "group": g["name"]}
+
+    def _one_album_per_trip(self, ids):
+        """Photos organized together from one trip go into one folder, even when they came with different
+        names ('Sacramento', 'Sacramento Shay Brett'): each keeps its own name, the folder is the trip."""
+        rows = [r for r in self.q("SELECT * FROM files WHERE id IN (%s) AND pair_of IS NULL ORDER BY taken"
+                                  % ",".join("?" * len(ids)), ids)
+                if not r["group_pin"] and r["date_source"] not in NEEDS_DATE]
+        runs, cur = [], []
+        for r in rows:
+            if cur:
+                try:
+                    gap = iso_to_ts(r["taken"]) - iso_to_ts(cur[-1]["taken"])
+                except (ValueError, OverflowError):
+                    gap = 0
+                if gap > 2 * 86400:
+                    runs.append(cur)
+                    cur = []
+            cur.append(r)
+        if cur:
+            runs.append(cur)
+        pins = []
+        for run in runs:
+            names = [self.name_part(r) for r in run]
+            if len({(n or "").lower() for n in names if n}) < 2:
+                continue   # one name already: its folder is that name
+            album = common_album_name([strip_sequence(n) for n in names if n])
+            if album:
+                month = run[0]["taken"][:7].replace("-", ".")
+                pins += [("%s|%s" % (month, album), r["id"]) for r in run]
+        if pins:
+            self.x("UPDATE files SET group_pin=? WHERE id=?", pins, many=True)
+            self.invalidate()
+
+    # ---------- combining albums: one trip, one folder; the photos keep their own names ----------
+    def album_suggestions(self):
+        """Albums that look like one trip: a few days apart, and either their names start the same
+        ('Sacramento', 'Sacramento Shay Brett'), differ only by a number ('01Allyn', '02Allyn'),
+        or one is a handful of photos taken the day after a bigger album."""
+        gs = sorted(self.groups(), key=lambda g: g["start"])
+        day = 86400
+
+        def ts(x):
+            try:
+                return iso_to_ts(x)
+            except (ValueError, OverflowError):
+                return 0
+
+        def first(g):
+            w = strip_sequence(g["name"]).split()
+            return w[0].lower() if w and len(w[0]) >= 3 else None
+        parent = list(range(len(gs)))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+        for i, a in enumerate(gs):
+            for j in range(i + 1, len(gs)):
+                b = gs[j]
+                gap = ts(b["start"]) - ts(a["end"])
+                if gap > 3 * day:
+                    if ts(b["start"]) - ts(a["end"]) > 15 * day:
+                        break
+                    continue
+                same = strip_sequence(a["name"]).lower() == strip_sequence(b["name"]).lower()
+                prefix = first(a) and first(a) == first(b)
+                small = gap <= 1.5 * day and min(a["count"], b["count"]) <= 3 and max(a["count"], b["count"]) >= 5
+                if same or prefix or small:
+                    parent[find(j)] = find(i)
+        clusters = defaultdict(list)
+        for i in range(len(gs)):
+            clusters[find(i)].append(gs[i])
+        out = []
+        for members in clusters.values():
+            if len(members) < 2:
+                continue
+            out.append({"albums": members, "name": self._combined_name(members),
+                        "count": sum(g["count"] for g in members),
+                        "month": min(g["month"] for g in members)})
+        out.sort(key=lambda c: max(g["end"] for g in c["albums"]), reverse=True)
+        return out
+
+    @staticmethod
+    def _combined_name(albums):
+        """The name most of the photos share at the start; otherwise the biggest album's name."""
+        names = []
+        for g in albums:
+            names += [strip_sequence(g["name"])] * g["count"]
+        return common_album_name(names) or strip_sequence(max(albums, key=lambda g: g["count"])["name"])
+
+    def combine_albums(self, job, keys, name):
+        """Put every photo of these albums into one album (and folder), keeping each photo's own name."""
+        name = BAD_CHARS_RE.sub(" ", (name or "").strip()).strip(" .")
+        if not name:
+            raise ValueError("Give the album a name.")
+        gs = [g for g in self.groups(with_ids=True) if g["key"] in set(keys)]
+        if len(gs) < 1:
+            raise ValueError("I couldn't find those albums any more.")
+        month = min(g["month"] for g in gs)
+        ids = [i for g in gs for i in g["ids"]]
+        self.x("UPDATE files SET group_pin=? WHERE id=?", [("%s|%s" % (month, name), i) for i in ids], many=True)
+        self.invalidate()
+        res = self.apply(job, ids)
+        return {"combined": len(gs), "combined_count": len(ids), "folder": "%s %s" % (month, name),
+                "failed": (res or {}).get("failed", [])[:20] if isinstance(res, dict) else []}
 
     def mark_reviewed(self, ids=None):
         if ids is None:
@@ -3745,9 +3893,9 @@ class Library:
             for r in rows:
                 if r["date_source"] in NEEDS_DATE:
                     continue
-                nm = self.name_part(r)
-                if nm:
-                    by[nm.lower()].append((r, nm))
+                key, nm = album_bucket(r, self.name_part(r))
+                if key:
+                    by[key].append((r, nm))
             gm = {}
             for key, items in by.items():
                 for month, run in group_runs(items, pin_month(key)):

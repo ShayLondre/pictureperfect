@@ -76,8 +76,18 @@ def main():
         except OSError:
             time.sleep(0.1)
     import webview
-    webview.create_window("Picture Perfect", "http://127.0.0.1:%d/" % port,
-                          width=1440, height=900, min_size=(1000, 660))
+    win = webview.create_window("Picture Perfect", "http://127.0.0.1:%d/" % port,
+                                width=1440, height=900, min_size=(1000, 660))
+
+    def pick_folder(prompt):
+        """The folder chooser as part of the app's window, so it always closes when you've chosen."""
+        kind = getattr(getattr(webview, "FileDialog", None), "FOLDER", None) or webview.FOLDER_DIALOG
+        start = os.path.expanduser("~/Downloads") if os.path.isdir(os.path.expanduser("~/Downloads")) else ""
+        r = win.create_file_dialog(kind, directory=start)
+        if not r:
+            return None
+        return r[0] if isinstance(r, (list, tuple)) else r
+    server.PICK_FOLDER = pick_folder
     webview.start()
     os._exit(0)
 

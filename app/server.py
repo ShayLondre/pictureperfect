@@ -113,11 +113,20 @@ def update_install():
         abort(400, str(e))
 
 
+PICK_FOLDER = None   # set by the Mac app (desktop.py)
+
+
 @app.route("/api/pick-folder", methods=["POST"])
 def pick_folder():
     if not IS_MAC:
         return jsonify({"path": None, "error": "Type the folder path instead."})
     prompt = (request.json or {}).get("prompt", "Choose your photo folder")
+    if PICK_FOLDER:   # the Mac app's own window: the chooser slides down from it and closes with it
+        try:
+            path = PICK_FOLDER(prompt)
+            return jsonify({"path": (path or "").rstrip("/") or None})
+        except Exception:
+            pass   # fall back to the separate chooser below
     script = 'POSIX path of (choose folder with prompt "%s")' % prompt.replace('"', "")
     try:
         r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=600)
